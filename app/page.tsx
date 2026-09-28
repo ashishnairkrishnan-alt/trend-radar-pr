@@ -153,7 +153,7 @@ export default function DashboardPage() {
   const fetchTrends = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchWithRetry(`/api/trends?week=${weekNumber}&year=${year}`)
+      const res = await fetchWithRetry(`/api/trends?month=1&week=${weekNumber}&year=${year}`)
       const json = await res.json()
       if (!res.ok || !json.success) {
         console.error('[dashboard] Failed to fetch trends:', json.error)

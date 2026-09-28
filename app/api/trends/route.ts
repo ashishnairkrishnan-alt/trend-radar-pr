@@ -35,6 +35,35 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ total: data?.length ?? 0, groups, sample: (data || []).slice(0, 3) })
   }
 
+  // ?month=1 — show every trend seeded this calendar month (deduped), not just
+  // the current ISO week. The source updates sparsely, so a single week can hold
+  // only 1-2 trends; the month view keeps the dashboard populated.
+  if (params.get('month') === '1') {
+    try {
+      const supabase = createServerClient(true)
+      const firstOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
+      const { data, error } = await supabase
+        .from('scored_trends')
+        .select('*')
+        .gte('created_at', firstOfMonth)
+        .order('created_at', { ascending: false })
+        .limit(200)
+      if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 })
+
+      const trends = dedupeTrends((data as ScoredTrend[]) || [])
+      const { data: prior } = await supabase
+        .from('scored_trends')
+        .select('trend_name')
+        .lt('created_at', firstOfMonth)
+      const priorSigs = new Set((prior || []).map((p) => trendSignature(p.trend_name as string)))
+      for (const t of trends) t.isNew = !priorSigs.has(trendSignature(t.trend_name))
+
+      return NextResponse.json({ success: true, week, year, month: true, trends })
+    } catch (err) {
+      return NextResponse.json({ success: false, error: String(err) }, { status: 500 })
+    }
+  }
+
   try {
     const supabase = createServerClient(true)
     let usedWeek = week
