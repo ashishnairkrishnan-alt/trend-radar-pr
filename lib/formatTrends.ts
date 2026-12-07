@@ -129,7 +129,7 @@ export async function generateFormatTrends(): Promise<FormatTrend[]> {
       body: JSON.stringify({
         directUrls: [`https://www.instagram.com/${DISCOVERY_PROFILE}/`],
         resultsType: 'posts',
-        resultsLimit: 16,
+        resultsLimit: 30,
         addParentData: false,
       }),
       signal: AbortSignal.timeout(180000),
