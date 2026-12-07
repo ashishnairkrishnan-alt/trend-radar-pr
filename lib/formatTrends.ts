@@ -47,12 +47,21 @@ function normName(s: string): string {
   return (s || '').toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-function detectFormat(caption: string): 'Static' | 'Carousel' | null {
+// Her roundup TITLES change every month ("Single Post Trends", "Trending
+// Carousels", "Festive Content Ideas that Will Trend in December"...), so we no
+// longer match on title wording. Instead we recognise a roundup by structure:
+// a multi-slide carousel whose caption is about trends/what-to-post, excluding
+// pure promos. The per-trend format (Static vs Carousel) is then decided by the
+// vision read of each slide.
+function isRoundup(caption: string, type: string, slides: number): boolean {
   const c = (caption || '').toLowerCase()
-  // Match both word orders she has used: "Single Post Trends" AND "Trending Single Posts"
-  if (/trending\s+single\s+posts?/.test(c) || /single\s+posts?\s+trends?/.test(c)) return 'Static'
-  if (/trending\s+carousels?/.test(c) || /carousels?\s+trends?/.test(c)) return 'Carousel'
-  return null
+  if (type !== 'Sidecar') return false // roundups are carousels
+  if (slides < 5) return false // need several trend slides
+  const trendy = /(will\s+trend|trending|trends?\b|content ideas|post ideas|going viral|what to post)/.test(c)
+  if (!trendy) return false
+  // Exclude pure promos that merely mention "viral templates" but list no trends
+  if (/(black friday|30 days free|masterclass|enroll now)/.test(c) && !/(will\s+trend|trend(ing)?\b|content ideas)/.test(c)) return false
+  return true
 }
 
 function googleImagesLink(trendName: string): string {
@@ -83,10 +92,11 @@ SKIP any slide that is NOT a single trend, including:
 Rules:
 - trend_name: the EXACT name on the slide, tidied to Title Case. Do not invent, rephrase, or use dashes.
 - description: one plain sentence (max 20 words), your own words, no dashes.
+- format: "Static" if this trend is a single-image / single post idea, or "Carousel" if it is a multi-slide / swipe-through idea. Judge from what the slide shows. If unsure, use "Carousel".
 - If a slide is ambiguous or looks like a menu/product/CTA, leave it OUT. Fewer clean trends beats junk.
 
 Return JSON only:
-{ "trends": [ { "trend_name": "string", "description": "string" } ] }`
+{ "trends": [ { "trend_name": "string", "description": "string", "format": "Static" | "Carousel" } ] }`
 
 // Per-brand FIT scoring + distinct angles — this is what stops every brand looking
 // the same. Each trend genuinely fits some brands more than others.
@@ -138,24 +148,22 @@ export async function generateFormatTrends(): Promise<FormatTrend[]> {
   if (!res.ok) throw new Error(`Apify ${res.status}: ${(await res.text()).slice(0, 180)}`)
   const items = (await res.json()) as Array<Record<string, unknown>>
 
-  // Newest first, so we always take her LATEST roundup of each type
+  // Newest first, so we always take her LATEST roundups
   items.sort((a, b) => new Date(String(b.timestamp || 0)).getTime() - new Date(String(a.timestamp || 0)).getTime())
 
-  // Pick the most recent Static roundup and the most recent Carousel roundup
-  const picked: Partial<Record<'Static' | 'Carousel', string[]>> = {}
+  // Take the most recent trend-roundup carousels (her monthly editions often come
+  // as Part 1 + Part 2), regardless of how she titled them.
+  const MAX_ROUNDUPS = 2
+  const roundups: { images: string[] }[] = []
   for (const i of items) {
-    const format = detectFormat((i.caption as string) || '')
-    if (!format || picked[format]) continue // already have the newest of this type
     const children = (i.childPosts as Array<Record<string, unknown>>) || []
+    if (!isRoundup((i.caption as string) || '', (i.type as string) || '', children.length)) continue
     const images = children.map((c) => (c.displayUrl as string) || '').filter(Boolean).slice(0, MAX_SLIDES_PER_POST)
     if (images.length === 0 && i.displayUrl) images.push(i.displayUrl as string)
-    if (images.length > 0) picked[format] = images
-    if (picked.Static && picked.Carousel) break
+    if (images.length > 0) roundups.push({ images })
+    if (roundups.length >= MAX_ROUNDUPS) break
   }
-  const roundups: { format: 'Static' | 'Carousel'; images: string[] }[] = []
-  if (picked.Carousel) roundups.push({ format: 'Carousel', images: picked.Carousel })
-  if (picked.Static) roundups.push({ format: 'Static', images: picked.Static })
-  if (roundups.length === 0) throw new Error('No "Single Post Trends" or "Carousel Trends" roundup found')
+  if (roundups.length === 0) throw new Error('No trend-roundup carousel found in recent posts')
 
   // Step 2 — vision reads slides, then per-brand fit scoring
   const trends: FormatTrend[] = []
@@ -185,7 +193,7 @@ export async function generateFormatTrends(): Promise<FormatTrend[]> {
           model: 'claude-haiku-4-5-20251001',
           max_tokens: 2200,
           system: BRAND_PROMPT,
-          messages: [{ role: 'user', content: `Format: ${r.format}\n` + list.map((t, i) => `${i + 1}. ${t.trend_name}: ${t.description}`).join('\n') }],
+          messages: [{ role: 'user', content: list.map((t, i) => `${i + 1}. ${t.trend_name}: ${t.description}`).join('\n') }],
         })
         const bc = bm.content[0]
         if (bc.type === 'text') {
@@ -215,11 +223,13 @@ export async function generateFormatTrends(): Promise<FormatTrend[]> {
         for (const k of FORMAT_BRAND_KEYS) {
           if (brands[k].score > brands[top_brand].score) top_brand = k
         }
+        // Per-trend format from the vision read (her festive editions mix both)
+        const fmt: 'Static' | 'Carousel' = t.format === 'Static' ? 'Static' : 'Carousel'
         trends.push({
           trend_name,
           description: clean(String(t.description || '')).slice(0, 160),
-          format: r.format,
-          turnaround: TURNAROUND[r.format],
+          format: fmt,
+          turnaround: TURNAROUND[fmt],
           top_brand,
           brands,
           googleImages: googleImagesLink(trend_name),
